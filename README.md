@@ -7,7 +7,8 @@ Tracking-by-detection on the real **MOT17** pedestrian benchmark, plus a robotic
 - an optional **BYTE** second association stage (Zhang et al., ECCV 2022), which also matches low-confidence detections;
 - three detectors evaluated with the same tracker: MOT17's public Faster R-CNN detections, YOLO11s with COCO weights, and **YOLO11s fine-tuned on MOT17**;
 - a **processing-rate stress test** (30 → 2 Hz) with a detector-free diagnostic, an oracle-detector control, and a fix (**time-aware life cycle + camera-motion compensation**) that keeps IDF1 at or above the 30 Hz baseline down to 6 Hz;
-- a follow-up on **appearance vs motion** at low rates: a MOT17 ReID network trained with a leakage-free cross-fold split, against zero-shot ImageNet and DINOv2 features ([jump](#follow-up-does-appearance-rescue-a-slow-tracker)).
+- a follow-up on **appearance vs motion** at low rates: a MOT17 ReID network trained with a leakage-free cross-fold split, against zero-shot ImageNet and DINOv2 features ([jump](#follow-up-does-appearance-rescue-a-slow-tracker));
+- **latency-aware safety margins**: where is the person *now*, given stale detections? Conformal margins as a function of staleness, tested on held-out sequences ([jump](#where-is-the-person-now-latency-aware-conformal-safety-margins)).
 
 <p align="center"><img src="results/hero_MOT17-03.gif" width="80%"></p>
 
@@ -138,6 +139,46 @@ python src/track.py --source robot_cam.mp4 --weights runs/mot17_yolo11s/weights/
                     --reid weights/reid_r18_embeds_foldA.pt
 ```
 
+## Where is the person *now*? Latency-aware conformal safety margins
+
+A robot does not act on the frame the detector saw. The detection of frame *f* reaches the controller only after a **latency** *L* (inference, transport, queueing), and the controller keeps using it until the next one arrives. By the time it acts, the information is stale by *L* plus up to one update period. For safe human–robot interaction, the useful output is therefore not the box at frame *f* but a **region that contains the person now**, with a known probability.
+
+**Setup** (`src/latency_study.py`):
+- **Grid:** the tracker (time-aware + CMC, fine-tuned YOLO11s) runs at 30, 10 and 3 Hz, each with 0, 100, 200 and 500 ms latency. At every camera frame *q*, every ground-truth person the tracker knows (an output track matched to them at the last available processed frame) is predicted three ways:
+  - **hold last:** the last published box, which is what a naive pipeline gives the controller;
+  - **Kalman:** the constant-velocity forecast to *q*;
+  - **Kalman + ego:** the same forecast, then moved by the camera's own motion between the last processed frame and *q* (composed frame-to-frame CMC). On a robot this comes from odometry, and the image itself arrives without the detector's latency.
+- **Score:** the margin, in predicted-box heights, by which the prediction must grow on every side to contain the true box.
+- **Margins:** split conformal prediction, **Mondrian by staleness** (7 bins from 0 to 1 s), at 90 % and 95 %.
+- **Calibration is leave-one-sequence-out:** each sequence's margins are calibrated on the other six, so coverage is measured on an unseen scene (a test under scene shift, not an i.i.d. claim). 1.1 M person-queries with YOLO11s, 1.6 M with ground-truth boxes.
+
+<p align="center"><img src="results/latency/latency_margins.png" width="100%"></p>
+
+**Moving-camera sequences, 90 % target:** mean conformal margin (≈ metres, for a 1.7 m person) / coverage on held-out sequences.
+
+| Update rate, latency | hold last | Kalman + ego |
+|---|---|---|
+| 30 Hz, 0 ms | 0.29 m / 96.6 % | 0.28 m / 96.3 % |
+| 10 Hz, 100 ms | 0.37 m / 86.1 % | **0.31 m / 96.2 %** |
+| 3 Hz, 100 ms | 0.47 m / 81.9 % | **0.35 m / 92.4 %** |
+| 3 Hz, 500 ms | 0.78 m / 74.7 % | **0.55 m / 86.9 %** |
+| All cells, all 7 sequences | 0.55 m / 90.0 %, worst sequence **32 %** | **0.36 m / 89.3 %, worst sequence 86 %** |
+
+**Findings:**
+- **A 90 % margin that holds on average can fail badly in one scene.** With "hold last" or a plain Kalman forecast, pooled coverage is exactly 90 %, but on MOT17-13 (camera on a turning bus) only **32 %** of people are inside their margin. The other scenes are over-covered and hide it. Reporting average coverage alone would have certified an unsafe system.
+- **Compensating ego-motion is what makes the guarantee transfer.** The same conformal procedure on "Kalman + ego" keeps the worst held-out sequence at **86 %** (89 % at the 95 % target), and shrinks the mean margin by 35 % (0.55 → 0.36 m). On moving cameras, the 90th-percentile error at 0.5 s staleness drops from 0.90 to 0.29 body heights (a).
+- **Forecasting the person's own motion pays off only with clean boxes; forecasting the camera's always does.** With ground-truth boxes on static cameras, the Kalman forecast halves the 90th-percentile margin at 0.5 s (0.22 → 0.12 body heights). With the real detector it gains only 0.02, because box noise from occlusion swamps the person's displacement.
+- **At low staleness, the floor is detector error, not motion.** Even at zero staleness, the fine-tuned detector needs a 0.2-body-height margin on the crowded static scenes, against 0.02 with ground-truth boxes. Detected boxes cover the visible part of an occluded person, while the true extent is larger. Better detection buys more safety margin than better forecasting up to about 0.3 s.
+- **Conditioning on camera motion is not enough on its own.** A Mondrian split by staleness × (camera moving / static), which a robot could get from odometry, equalises static and moving coverage (88–90 %) but leaves MOT17-13 at 31 % without ego compensation. The bus moves faster than any calibration scene. Conformal guarantees inherit the coverage of their calibration data; compensation shrinks the shift instead of relying on calibration to cover it.
+
+All tables are in `results/latency/conformal_yolo11s_mot17.json` (with per-cell, per-sequence and 95 % results) and `conformal_oracle_gt.json`.
+
+```bash
+python src/latency_study.py collect --dets yolo11s_mot17 oracle_gt
+python src/latency_study.py conformal --dets yolo11s_mot17 oracle_gt
+python src/latency_study.py plot
+```
+
 ## Protocol
 
 - **Split:** the standard *half-train / half-val* protocol used in the ByteTrack and FairMOT ablations. Each of the 7 MOT17 training sequences is cut in time: the first half of the frames is used to fine-tune the detector and the second half is used only for evaluation. The images are the same across the DPM/FRCNN/SDP copies, so the FRCNN copy is used.
@@ -190,9 +231,11 @@ src/cmc.py                camera-motion compensation (sparse optical flow + RANS
 src/framerate_study.py    processing-rate stress test: GT diagnostic, train-half tuning, sweep, figure
 src/reid.py               embedders: ImageNet ResNet-18, DINOv2, cross-fold MOT17 ReID (train / embed)
 src/appearance_study.py   appearance vs motion: threshold calibration, cue diagnostic, occlusion breakdown, sweep
+src/latency_study.py      latency-aware forecasts and leave-one-sequence-out conformal safety margins
 results/                  metrics tables, per-sequence results, MOT-format track files, demo GIF
 results/framerate/        stress-test tables and figure
 results/appearance/       appearance study tables and figure
+results/latency/          conformal margin tables and figure
 ```
 
 ## Author
