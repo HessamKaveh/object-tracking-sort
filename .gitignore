@@ -1,6 +1,6 @@
 __pycache__/
 *.pyc
-data/
+/data/
 venv/
 .env
 *.mp4
@@ -11,3 +11,4 @@ weights/
 logs/
 .pytest_cache/
 .ruff_cache/
+*.egg-info/

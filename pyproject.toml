@@ -1,5 +1,35 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "slowtrack"
+version = "2.0.0"
+description = "Multi-person tracking for robots whose detector runs below camera rate: life cycle in seconds, camera-motion compensation, and staleness-aware conformal safety margins"
+readme = "README.md"
+license = {text = "MIT"}
+authors = [{name = "Hessam Kaveh"}]
+requires-python = ">=3.9"
+dependencies = ["numpy", "scipy", "opencv-python"]
+keywords = ["multi-object-tracking", "sort", "robotics", "conformal-prediction", "human-robot-collaboration"]
+
+[project.optional-dependencies]
+yolo = ["ultralytics>=8.3"]
+
+[project.scripts]
+slowtrack = "slowtrack.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/HessamKaveh/object-tracking-sort"
+
+[tool.setuptools]
+packages = ["slowtrack"]
+
+[tool.setuptools.package-data]
+slowtrack = ["data/*.json"]
+
 [tool.pytest.ini_options]
-pythonpath = ["src"]
+pythonpath = ["src", "."]
 testpaths = ["tests"]
 
 [tool.ruff]

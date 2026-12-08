@@ -86,7 +86,7 @@ def forecast(x, steps):
 # ---------------------------------------------------------------------------------------------- collect
 def collect(det_name):
     dets = oracle_dets() if det_name == "oracle_gt" else load_dets(det_name)
-    rows = []   # seq, rate, latency, staleness, predictor scores..., box height
+    rows = []   # seq, rate, latency, staleness, predictor scores..., box height, query frame, phase offset
     for seq in mot.SEQS:
         info = mot.seq_info(seq)
         fps, frames = info["fps"], list(mot.half_frames(seq, "val"))
@@ -141,7 +141,7 @@ def collect(det_name):
                             kf = forecast(x, (q - fs) / k)
                             preds = (last, kf, warp_box(kf, A))
                             rows.append([mot.SEQS.index(seq), hz, lat, dt, *[margin_score(pr, gbox) for pr in preds],
-                                         gbox[3] - gbox[1]])
+                                         gbox[3] - gbox[1], q, off])
             print(det_name, seq, hz, "Hz", len(rows), flush=True)
     os.makedirs(OUT, exist_ok=True)
     np.save(os.path.join(ROOT, "cache", f"latency_scores_{det_name}.npy"), np.array(rows, np.float32))

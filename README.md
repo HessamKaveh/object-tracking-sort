@@ -1,20 +1,48 @@
-# Multi-Object Tracking on MOT17: SORT / ByteTrack-style association with YOLO11
+# slowtrack: tracking people when the robot can't run at 30 Hz
 
-[![CI](https://github.com/HessamKaveh/object-tracking-sort/actions/workflows/ci.yml/badge.svg)](https://github.com/HessamKaveh/object-tracking-sort/actions/workflows/ci.yml) ![Python 3.11](https://img.shields.io/badge/python-3.11-blue.svg) ![PyTorch](https://img.shields.io/badge/PyTorch-2.x-ee4c2c.svg?logo=pytorch&logoColor=white) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![CI](https://github.com/HessamKaveh/object-tracking-sort/actions/workflows/ci.yml/badge.svg)](https://github.com/HessamKaveh/object-tracking-sort/actions/workflows/ci.yml) ![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg) ![PyTorch](https://img.shields.io/badge/PyTorch-2.x-ee4c2c.svg?logo=pytorch&logoColor=white) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-Tracking-by-detection on the real **MOT17** pedestrian benchmark, plus a robotics question the leaderboards skip: **what happens when the tracker cannot run at camera rate?** ([jump to the study](#stress-test-how-slow-can-the-perception-loop-get)). The project includes:
-- a from-scratch **SORT** tracker (Kalman filter + Hungarian matching on IoU, Bewley et al. 2016);
-- an optional **BYTE** second association stage (Zhang et al., ECCV 2022), which also matches low-confidence detections;
-- three detectors evaluated with the same tracker: MOT17's public Faster R-CNN detections, YOLO11s with COCO weights, and **YOLO11s fine-tuned on MOT17**;
-- a **processing-rate stress test** (30 → 2 Hz) with a detector-free diagnostic, an oracle-detector control, and a fix (**time-aware life cycle + camera-motion compensation**) that keeps IDF1 at or above the 30 Hz baseline down to 6 Hz;
-- a follow-up on **appearance vs motion** at low rates: a MOT17 ReID network trained with a leakage-free cross-fold split, against zero-shot ImageNet and DINOv2 features ([jump](#follow-up-does-appearance-rescue-a-slow-tracker));
-- **latency-aware safety margins**: where is the person *now*, given stale detections? Conformal margins as a function of staleness, tested on held-out sequences ([jump](#where-is-the-person-now-latency-aware-conformal-safety-margins)).
+Tracking benchmarks run at 25–30 Hz. Robots usually don't: the person detector shares a GPU, runs on an embedded board, and its results arrive late. **`slowtrack`** is a SORT/BYTE tracker built for that case, together with the MOT17 studies behind each design choice:
+
+- **Life cycle in seconds, not frames**, plus **camera-motion compensation** from the images themselves. At **6 Hz it keeps identities better (67.0 IDF1) than stock SORT at 30 Hz (63.3)** ([study](#stress-test-how-slow-can-the-perception-loop-get)).
+- **`where_now(t)`:** where each person is *now*, given stale detections, as a forecast box plus a **conformal safety margin** that grows with staleness ([study](#where-is-the-person-now-latency-aware-conformal-safety-margins)).
+- **Margins that repair themselves online.** An offline 90 % margin covers only 32 % of people in the hardest held-out scene. The tracker's own later detections tell it when a margin was too small, and **online quantile tracking brings that scene back to 88 %** without stopping the robot ([study](#can-the-margins-repair-themselves-online)).
+
+<p align="center"><img src="results/slowtrack_MOT17-13.gif" width="80%"></p>
+
+*MOT17-13 (camera on a turning bus, val half), fine-tuned YOLO11s at **3 Hz with 200 ms latency**. Thin grey: the last published box, which a naive pipeline would hand to the controller. Shaded: `where_now` forecast + 90 % margin at the current camera frame. Over these 6 s the tracker's own self-check measured 96 % coverage (98 forecasts).*
+
+## Quickstart
+
+```bash
+pip install "slowtrack[yolo] @ git+https://github.com/HessamKaveh/object-tracking-sort"
+slowtrack demo --source robot_cam.mp4 --rate 3 --latency 0.2      # simulate a slow, delayed detector
+```
+
+```python
+from slowtrack import SlowTracker
+
+trk = SlowTracker(rate_hz=3)                                  # 90 % margins, online repair on
+# whenever the detector delivers (late): the image it ran on and that image's capture time
+trk.update(det_image, boxes_xyxy, scores, t=capture_time)
+# at control rate, with the newest camera image (used for ego-motion; or pass ego=2x3 from odometry)
+for p in trk.where_now(t_now, frame=latest_image):
+    p.id, p.box, p.region, p.margin_px, p.staleness           # region = box grown by the margin
+    if overlaps(p.region, robot_zone):
+        robot.slow_down()
+```
+
+- **Staleness** is `t_now − capture time` of the last processed frame, so it includes the latency automatically.
+- **Margins** come from a conformal schedule over staleness bins from 0 to 1 s. It ships calibrated on the MOT17 val halves (YOLO11s, 3–30 Hz, 0–500 ms latency) for α = 0.2, 0.1 and 0.05, in two versions: with ego-motion and without it (wider).
+- **Beyond 1 s of staleness** the margin is `inf`. The calibration says nothing there, so the robot should stop or slow down.
+- **Online repair:** when a later detection shows where a person really was at an earlier `where_now` query, the margin of that staleness bin is steered toward the target miss rate. `trk.schedules["Kalman + ego"].observed_coverage` is a running self-check.
+
+## Results: MOT17 val-half (7 sequences)
 
 <p align="center"><img src="results/hero_MOT17-03.gif" width="80%"></p>
 
 *MOT17-03 from the MOT17 **test** set (never used for training or tuning; first 7 s of the MOTChallenge preview video; [CC BY-NC-SA 3.0](https://motchallenge.net/data/MOT17/), so this GIF is shared under the same licence), tracked with the fine-tuned YOLO11s + SORT/BYTE via `src/track.py`. Box colour / number = track identity.*
 
-## Results: MOT17 val-half (7 sequences)
 
 | Detector | Tracker | **MOTA** ↑ | **IDF1** ↑ | IDSW ↓ | FP ↓ | FN ↓ | Recall | Precision | MT ↑ | ML ↓ |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -179,6 +207,44 @@ python src/latency_study.py conformal --dets yolo11s_mot17 oracle_gt
 python src/latency_study.py plot
 ```
 
+## Can the margins repair themselves online?
+
+The latency study ends with a problem. The offline margins hold 90 % on average, but on MOT17-13 only **32 %** of people are inside their margin (86 % with ego-motion compensation). A robot cannot know in advance that its scene is the hard one. It does, however, get **free feedback**: every new detection shows where a person really was at a moment the tracker made a forecast for. Two online methods use that feedback (`src/online_study.py`):
+
+- **ACI** (adaptive conformal inference; Gibbs & Candès, NeurIPS 2021) moves one miss level α_t: α ← α + γ(0.1 − miss), and the margin is the offline quantile at 1 − α_t. When α_t drops below 0 the margin becomes **infinite**, which for a robot means *stop*.
+- **QT** (quantile tracking; Angelopoulos, Barber & Bates, "Conformal PID control", NeurIPS 2023) moves the margin of each staleness bin directly: q ← q + η·q₀·(miss − 0.1). Margins stay finite.
+
+Both guarantee long-run coverage on **any** sequence, with no exchangeability assumption. **Protocol:** each of the 216 (sequence, rate, phase, latency) streams of the latency study is replayed in time order. The starting margins come from the other six sequences (LOSO, as before). A query's outcome is revealed only **latency + one update period** after it was made, as on a robot that has to wait for the next detection.
+
+<p align="center"><img src="results/online/online_aci.png" width="100%"></p>
+
+**Fine-tuned YOLO11s, 90 % target, all rates and latencies:**
+
+| Forecast | Margins | Overall coverage | **Worst held-out sequence** | Worst 10 s window | Median margin | Told to stop (∞) |
+|---|---|---|---|---|---|---|
+| hold last | offline LOSO | 90.0 % | 32.4 % | 8 % | 0.52 m | 0 % |
+| hold last | online ACI, γ = 0.005 | 90.0 % | 88.8 % | 82 % | 0.38 m | 10.1 % (**52 % on MOT17-13**) |
+| hold last | online QT, η = 0.1 | 89.4 % | 86.6 % | 77 % | 0.77 m (1.31 m on MOT17-13) | 0 % |
+| Kalman + ego | offline LOSO | 89.3 % | 85.8 % | 53 % | 0.34 m | 0 % |
+| Kalman + ego | online ACI, γ = 0.005 | 90.1 % | 89.8 % | 82 % | 0.29 m | 16.3 % (26 % on static MOT17-04) |
+| **Kalman + ego** | **online QT, η = 0.03 (`slowtrack` default)** | **89.8 %** | **88.3 %** | **80 %** | **0.39 m** | **0 %** |
+
+Margins in metres assume a 1.7 m person. Every step size, and the plain Kalman forecast, are in `results/online/online_aci_yolo11s_mot17.json`.
+
+**Findings:**
+- **Feedback repairs the guarantee where offline calibration cannot.** With online updates, the worst held-out scene goes from 32 % to 87–89 % coverage, with no odometry and no retraining. Calibration data from other scenes was the problem, and the deployment's own detections fix it.
+- **Without ego-motion compensation, the repair is expensive.** On MOT17-13, ACI tells the robot to stop for **52 %** of the queries. QT stays finite, but only by growing the median margin there to **1.3 m**. The online method fixes the guarantee, not the forecast.
+- **With ego-motion compensation it is cheap.** Kalman + ego + QT keeps every sequence at ≥ 88 %, never says stop, and needs a median margin of 0.39 m (0.36 m on MOT17-13). This is the default in `slowtrack`.
+- **ACI's single miss level overreacts.** It shares one α across staleness bins, so misses at long staleness push margins at *every* staleness to infinity. That even happens on the easy static scene MOT17-04 (26 % stop). Per-bin quantile tracking does not have this failure.
+- **Long-run is not short-term.** Both methods guarantee coverage in the long run. Over the worst 10 s window, coverage still dips to ~80 %, because the margins need a few seconds of feedback to catch up after a sudden change, such as the bus starting to turn. A safety controller should treat this as a known transient.
+- **Caveat:** in this study the ground-truth box stands in for the later observation. In `slowtrack` the feedback is the tracker's own next detection, so the margins target coverage of *detected* boxes, which includes detector noise.
+
+```bash
+python src/latency_study.py collect --dets yolo11s_mot17      # stores query frame + phase (cache/latency_scores_*.npy)
+python src/online_study.py                                    # replays, figure, results/online/
+python src/online_study.py export                             # shipped schedule -> slowtrack/data/
+```
+
 ## Protocol
 
 - **Split:** the standard *half-train / half-val* protocol used in the ByteTrack and FairMOT ablations. Each of the 7 MOT17 training sequences is cut in time: the first half of the frames is used to fine-tune the detector and the second half is used only for evaluation. The images are the same across the DPM/FRCNN/SDP copies, so the FRCNN copy is used.
@@ -220,22 +286,29 @@ python src/track.py --mot_seq MOT17-09 --weights runs/mot17_yolo11s/weights/best
 ## Repository layout
 
 ```
-src/sort.py               Kalman box track, IoU matching, SORT / BYTE tracker
+slowtrack/sort.py         Kalman box track, IoU / GIoU / DIoU matching, SORT / BYTE tracker, appearance fusion
+slowtrack/tracker.py      SlowTracker: life cycle in seconds, CMC, where_now() forecasts + margins, online feedback
+slowtrack/margins.py      staleness margin schedule, online quantile tracking
+slowtrack/cmc.py          camera-motion compensation (sparse optical flow + RANSAC similarity)
+slowtrack/cli.py          `slowtrack demo`: simulate a slow, delayed detector on any video
 src/mot.py                MOT17 sequences, half split, GT / public-detection loaders, MOT writer
 src/detect.py             YOLO inference over the val halves (cached)
 src/finetune_detector.py  YOLO11s fine-tuning on the MOT17 train halves
 src/evaluate.py           motmetrics accumulation with distractor removal
 src/run_benchmark.py      full detector x tracker table
 src/track.py              visual demo (MP4 / GIF); --stride / --cmc for a slow loop on a moving camera
-src/cmc.py                camera-motion compensation (sparse optical flow + RANSAC similarity)
+src/cmc.py                caches camera-motion transforms for the studies
 src/framerate_study.py    processing-rate stress test: GT diagnostic, train-half tuning, sweep, figure
 src/reid.py               embedders: ImageNet ResNet-18, DINOv2, cross-fold MOT17 ReID (train / embed)
 src/appearance_study.py   appearance vs motion: threshold calibration, cue diagnostic, occlusion breakdown, sweep
 src/latency_study.py      latency-aware forecasts and leave-one-sequence-out conformal safety margins
+src/online_study.py       online ACI / quantile tracking with delayed feedback; exports the shipped schedule
+src/make_slowtrack_gif.py README GIF
 results/                  metrics tables, per-sequence results, MOT-format track files, demo GIF
 results/framerate/        stress-test tables and figure
 results/appearance/       appearance study tables and figure
 results/latency/          conformal margin tables and figure
+results/online/           online repair tables and figure
 ```
 
 ## Author

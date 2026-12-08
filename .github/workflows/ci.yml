@@ -20,8 +20,8 @@ jobs:
           python -m pip install --upgrade pip
           pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
       - name: Install dependencies
-        run: pip install -r requirements.txt pytest ruff
+        run: pip install -r requirements.txt pytest ruff && pip install -e .
       - name: Lint
-        run: ruff check src tests
+        run: ruff check src tests slowtrack
       - name: Test
         run: pytest -q
