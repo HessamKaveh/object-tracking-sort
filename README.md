@@ -1,6 +1,6 @@
 # slowtrack: tracking people when the robot can't run at 30 Hz
 
-[![CI](https://github.com/HessamKaveh/object-tracking-sort/actions/workflows/ci.yml/badge.svg)](https://github.com/HessamKaveh/object-tracking-sort/actions/workflows/ci.yml) ![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg) ![PyTorch](https://img.shields.io/badge/PyTorch-2.x-ee4c2c.svg?logo=pytorch&logoColor=white) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![CI](https://github.com/HessamKaveh/slowtrack/actions/workflows/ci.yml/badge.svg)](https://github.com/HessamKaveh/slowtrack/actions/workflows/ci.yml) ![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg) ![PyTorch](https://img.shields.io/badge/PyTorch-2.x-ee4c2c.svg?logo=pytorch&logoColor=white) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 Tracking benchmarks run at 25–30 Hz. Robots usually don't: the person detector shares a GPU, runs on an embedded board, and its results arrive late. **`slowtrack`** is a SORT/BYTE tracker built for that case, together with the MOT17 studies behind each design choice:
 
@@ -15,7 +15,7 @@ Tracking benchmarks run at 25–30 Hz. Robots usually don't: the person detector
 ## Quickstart
 
 ```bash
-pip install "slowtrack[yolo] @ git+https://github.com/HessamKaveh/object-tracking-sort"
+pip install "slowtrack[yolo] @ git+https://github.com/HessamKaveh/slowtrack"
 slowtrack demo --source robot_cam.mp4 --rate 3 --latency 0.2      # simulate a slow, delayed detector
 ```
 
@@ -155,7 +155,7 @@ Below ~3 Hz, people turn and cross between updates, so the motion cue weakens. A
 - **Appearance cannot replace ego-motion compensation.** Without CMC, ReID on moving-camera sequences at 3 Hz reaches 50.6 IDF1, against 59.4 with CMC alone and 63.0 with both. For a robot running a slow loop, the order of priorities is: life cycle in seconds, then CMC, then a pedestrian-trained ReID. Combined, they lift IDF1 at 3 Hz from 53.8 to **64.4**, above stock SORT at 30 Hz.
 - A longer 3 s memory for re-identification changes little (±0.1 at 3–2 Hz; +1.4 at 30 Hz). On MOT17, most identity losses happen during an occlusion, not after a long gap.
 
-Same ranking with the public FRCNN detections and with the oracle detector; all numbers are in `results/appearance/`. The ReID checkpoints are attached to the [v1.2.0 release](https://github.com/HessamKaveh/object-tracking-sort/releases/tag/v1.2.0).
+Same ranking with the public FRCNN detections and with the oracle detector; all numbers are in `results/appearance/`. The ReID checkpoints are attached to the [v1.2.0 release](https://github.com/HessamKaveh/slowtrack/releases/tag/v1.2.0).
 
 ```bash
 python src/reid.py crops && python src/reid.py train --fold A && python src/reid.py train --fold B

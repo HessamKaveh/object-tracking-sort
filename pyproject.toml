@@ -20,7 +20,7 @@ yolo = ["ultralytics>=8.3"]
 slowtrack = "slowtrack.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/HessamKaveh/object-tracking-sort"
+Homepage = "https://github.com/HessamKaveh/slowtrack"
 
 [tool.setuptools]
 packages = ["slowtrack"]

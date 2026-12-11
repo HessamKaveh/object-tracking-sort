@@ -6,7 +6,7 @@ authors:
   - family-names: Kaveh
     given-names: Hessam
     affiliation: "Istituto Italiano di Tecnologia (IIT)"
-repository-code: "https://github.com/HessamKaveh/object-tracking-sort"
+repository-code: "https://github.com/HessamKaveh/slowtrack"
 license: MIT
 version: 2.0.0
 date-released: 2026-12-08
